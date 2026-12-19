@@ -694,8 +694,11 @@
       } else if (c.status === 'downloading') {
         actionHtml = `<span class="card-status downloading"><span class="spin"></span> Downloading...</span>`;
       } else if (c.status === 'done') {
-        actionHtml = `<button class="card-dl-btn done" onclick="saveCard(${idx})">Save</button>
-          <span class="card-status done">${esc(c.filename || '')}</span>`;
+        actionHtml = c.saved
+          ? `<button class="card-dl-btn done" disabled>Saved</button>
+            <span class="card-status done">${esc(c.filename || '')}</span>`
+          : `<button class="card-dl-btn done" onclick="saveCard(${idx})">Save</button>
+            <span class="card-status done">${esc(c.filename || '')}</span>`;
       } else if (c.status === 'error') {
         actionHtml = `<button class="card-dl-btn" onclick="dlCard(${idx})">Retry</button>
           <span class="card-status error">${esc(friendlyError(c.error || 'Download failed'))}</span>`;
@@ -789,11 +792,13 @@
 
     function saveCard(idx) {
       const c = cardData[idx];
-      if (!c.jobId) return;
+      if (!c.jobId || c.saved) return;
+      c.saved = true;
       const a = document.createElement('a');
       a.href = `/api/file/${c.jobId}`;
       a.download = c.filename || '';
       a.click();
+      renderCard(idx);
     }
 
     async function dlAll() {
