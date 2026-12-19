@@ -4,13 +4,55 @@ import glob
 import json
 import subprocess
 import threading
-from flask import Flask, request, jsonify, send_file, render_template
+import time
+from urllib.parse import quote
+from flask import Flask, request, jsonify, Response, render_template
 
 app = Flask(__name__)
 DOWNLOAD_DIR = os.path.join(os.path.dirname(__file__), "downloads")
 os.makedirs(DOWNLOAD_DIR, exist_ok=True)
 
+# Symbolic TTL: files in downloads/ that were never fetched are removed after this many seconds
+FILE_TTL = int(os.environ.get("FILE_TTL", "1800"))
+CLEANUP_INTERVAL = int(os.environ.get("CLEANUP_INTERVAL", "60"))
+
 jobs = {}
+
+
+def remove_file(path):
+    try:
+        if path and os.path.exists(path):
+            os.remove(path)
+    except OSError:
+        pass
+
+
+def make_content_disposition(filename):
+    fallback = "".join(c if ord(c) < 128 and c not in '"\\;' else "_" for c in filename) or "download"
+    return f"attachment; filename=\"{fallback}\"; filename*=UTF-8''{quote(filename)}"
+
+
+def cleanup_expired():
+    while True:
+        time.sleep(CLEANUP_INTERVAL)
+        now = time.time()
+        try:
+            names = os.listdir(DOWNLOAD_DIR)
+        except OSError:
+            names = []
+        for name in names:
+            path = os.path.join(DOWNLOAD_DIR, name)
+            try:
+                if now - os.path.getmtime(path) >= FILE_TTL:
+                    remove_file(path)
+            except OSError:
+                pass
+        for job_id, job in list(jobs.items()):
+            if job.get("status") == "done" and not os.path.exists(job.get("file") or ""):
+                jobs.pop(job_id, None)
+
+
+threading.Thread(target=cleanup_expired, daemon=True).start()
 
 
 def run_download(job_id, url, format_choice, format_id):
@@ -162,7 +204,24 @@ def download_file(job_id):
     job = jobs.get(job_id)
     if not job or job["status"] != "done":
         return jsonify({"error": "File not ready"}), 404
-    return send_file(job["file"], as_attachment=True, download_name=job["filename"])
+    path = job["file"]
+    if not os.path.exists(path):
+        jobs.pop(job_id, None)
+        return jsonify({"error": "File expired"}), 404
+
+    def stream_and_cleanup():
+        try:
+            with open(path, "rb") as f:
+                for chunk in iter(lambda: f.read(64 * 1024), b""):
+                    yield chunk
+        finally:
+            remove_file(path)
+            jobs.pop(job_id, None)
+
+    resp = Response(stream_and_cleanup(), mimetype="application/octet-stream")
+    resp.headers["Content-Length"] = str(os.path.getsize(path))
+    resp.headers["Content-Disposition"] = make_content_disposition(job["filename"])
+    return resp
 
 
 if __name__ == "__main__":
