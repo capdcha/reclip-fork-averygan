@@ -1,64 +1,73 @@
-# ReClip
+# reclip-fix-2026-12-19 — удаление скачанных файлов + TTL
 
-A self-hosted, open-source video and audio downloader with a clean web UI. Paste links from YouTube, TikTok, Instagram, Twitter/X, and 1000+ other sites — download as MP4 or MP3.
+Пометка: изменения для репозитория `capdcha/reclip-fork-averygan` (ветка `main`).
+Доступа к GitHub не было (антибот + 2FA), поэтому файлы сложены здесь — добавь сам.
 
-![Python](https://img.shields.io/badge/python-3.8+-blue)
-![License](https://img.shields.io/badge/license-MIT-green)
+## Что изменено
 
+### `app.py` (корень репо)
+1. **Файл удаляется сразу после скачивания пользователем.**
+   Отдача `/api/file/<job_id>` переписана на стриминг-генератор: файл читается
+   по частям и удаляется в `finally` — после полной отдачи ИЛИ при обрыве
+   соединения клиентом.
+2. **Символьный TTL для файлов, которые никто не скачал.**
+   - `FILE_TTL` (env, по умолчанию `1800` сек = 30 мин) — возраст файла по mtime;
+   - фоновый поток `cleanup_expired()` каждые `CLEANUP_INTERVAL` (60 сек)
+     удаляет протухшие файлы из `downloads/` и чистит записи `jobs` c
+     отсутствующим файлом;
+   - файлы, не относящиеся к задачам, тоже подхватываются по mtime (в т.ч.
+     протухшие `.part` и лежалки от старых версий).
+3. `Content-Disposition` для не-ASCII имён (`filename*` + ASCII-fallback).
+4. Импорт: `send_file` → `Response`.
 
-## Features
+### `templates/index.html`
+- Кнопка **Save** после скачивания становится **Saved** и блокируется
+  (повторное нажатие не отдаст файл второй раз — его уже нет).
 
-- Download videos from 1000+ supported sites (via [yt-dlp](https://github.com/yt-dlp/yt-dlp))
-- MP4 video or MP3 audio extraction
-- Quality/resolution picker
-- Bulk downloads — paste multiple URLs at once
-- Automatic URL deduplication
-- Clean, responsive UI — no frameworks, no build step
-- Single Python file backend (~150 lines)
+## Статус на сервере (уже применено и проверено)
 
-## Quick start (Docker instructions below ↓↓↓)
+- Сервер AEZA `213.165.38.123`, контейнер `determined_rubin` (image `reclip`),
+  порт `8899`.
+- Образ `reclip:latest` пересобран 19.12.2026 со всеми правками, контейнер
+  перезапущен (политика рестарта `always`).
+- Оригиналы до правок: `/root/reclip-backup/app.py.orig`,
+  `/root/reclip-backup/index.html.orig` (откат = вернуть их и пересобрать).
+- Проверено:
+  - скачивание → файл в `downloads/` удаляется, повторный запрос → 404;
+  - обрыв соединения при отдаче → файл удаляется;
+  - TTL: протухшие файлы (включая старые лежалки) удаляются фоновой очисткой;
+  - `http://213.165.38.123:8899/` → 200.
+
+## Как применить к репозиторию
 
 ```bash
-brew install yt-dlp ffmpeg    # or apt install ffmpeg && pip install yt-dlp
-git clone https://github.com/depldt/reclip-fork-averygan.git
-cd reclip
-./reclip.sh
+# из клона reclip-fork-averygan:
+cp /root/reclip-fix-2026-12-19/app.py ./app.py
+cp /root/reclip-fix-2026-12-19/index.html ./templates/index.html
+git add app.py templates/index.html
+git commit -m "Delete downloads after fetch; add symbolic TTL cleanup"
+git push origin main
 ```
 
-Open **http://localhost:8899**.
-
-Or with Docker:
+Либо накатить диффы на чистый клон:
 
 ```bash
-# After steps 'git clone https://github.com/depldt/reclip-fork-averygan.git' and 'cd reclip-fork-averygan'
-docker build -t reclip . && docker run -d --restart always -p 8899:8899 reclip
+git apply /root/reclip-fix-2026-12-19/app.py.diff
+git apply /root/reclip-fix-2026-12-19/index.html.diff
 ```
 
-## Usage
+(`*.diff` сделаны относительно версий файлов, скачанных из репо 19.12.2026.)
 
-1. Paste one or more video URLs into the input box
-2. Choose **MP4** (video) or **MP3** (audio)
-3. Click **Fetch** to load video info and thumbnails
-4. Select quality/resolution if available
-5. Click **Download** on individual videos, or **Download All**
+После пуша пересобрать образ на сервере/в CI, чтобы prod совпал с репо.
 
-## Supported Sites
+## Рекомендации (НЕ делал — на твоё усмотрение)
 
-Anything [yt-dlp supports](https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md), including:
-
-YouTube, TikTok, Instagram, Twitter/X, Reddit, Facebook, Vimeo, Twitch, Dailymotion, SoundCloud, Loom, Streamable, Pinterest, Tumblr, Threads, LinkedIn, and many more.
-
-## Stack
-
-- **Backend:** Python + Flask (~150 lines)
-- **Frontend:** Vanilla HTML/CSS/JS (single file, no build step)
-- **Download engine:** [yt-dlp](https://github.com/yt-dlp/yt-dlp) + [ffmpeg](https://ffmpeg.org/)
-- **Dependencies:** 2 (Flask, yt-dlp)
-
-## Disclaimer
-
-This tool is intended for personal use only. Please respect copyright laws and the terms of service of the platforms you download from. The developers are not responsible for any misuse of this tool.
-
-## License
-
-[MIT](LICENSE)
+- Утечка словаря `jobs` (записи копятся, чистятся только при TTL-очистке);
+- Публичный прод-сервер без авторизации: любой может качать через твой
+  yt-dlp (абьюз, ресурсы, возможен SSRF через URL) — нужен хотя бы токен;
+- Пины версий в `requirements.txt`;
+- Dockerfile: запуск от root, нет `.dockerignore` (в образ может уехать
+  `downloads/`), нет `HEALTHCHECK`;
+- Фронт: при 404 от `/api/file` показывается молчаливый сбой — стоит
+  выводить «файл истёк»;
+- Обрезка имени файла `strip()[:20]` режет расширение.
